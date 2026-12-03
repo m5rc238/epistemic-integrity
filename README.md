@@ -2,7 +2,26 @@
 
 A portable [Agent Skills (`agentskills.io`)](https://agentskills.io) skill that maximizes factual accuracy, intellectual honesty, and calibrated reasoning—prioritizing truth and evidence over agreement, confidence, or convenience—while staying out of the way on creative and mechanical tasks.
 
-## Downloadable Packages
+## Quick Install (All Top LLMs & Agent CLIs)
+
+### 1. Universal CLI (`npx skills`) — Gemini CLI, Antigravity, Claude Code, Codex, Cursor, Copilot
+```bash
+npx skills add m5rc238/epistemic-integrity
+```
+
+### 2. Native Gemini CLI
+```bash
+gemini skills install https://github.com/m5rc238/epistemic-integrity.git --path epistemic-integrity
+```
+
+### 3. Web LLMs (Gemini Gems, ChatGPT Projects / Custom GPTs, Claude.ai)
+- **Direct Raw `SKILL.md` URL (for LLM web fetch / copy-paste):**
+  `https://raw.githubusercontent.com/m5rc238/epistemic-integrity/main/epistemic-integrity/SKILL.md`
+- **Direct Download (`.zip` / `.skill` for Claude.ai & Claude Desktop):**
+  - [`epistemic-integrity.zip`](https://github.com/m5rc238/epistemic-integrity/releases/download/v1.0.0/epistemic-integrity.zip)
+  - [`epistemic-integrity.skill`](https://github.com/m5rc238/epistemic-integrity/releases/download/v1.0.0/epistemic-integrity.skill)
+
+## Downloadable Packages (Local Repo)
 
 - [`dist/epistemic-integrity.zip`](./dist/epistemic-integrity.zip) — Universal Agent Skills ZIP archive (single root `epistemic-integrity/` folder containing `SKILL.md`, `LICENSE`, and `references/`).
 - [`dist/epistemic-integrity.skill`](./dist/epistemic-integrity.skill) — Identical archive with `.skill` extension for importers that prefer `.skill` bundles.
