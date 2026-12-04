@@ -1,2 +1,7 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/*.tmp
+eval/results/
 .DS_Store
-__MACOSX/
