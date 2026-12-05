@@ -17,6 +17,32 @@ Because behavioral prompts cannot be verified by inspection alone, this reposito
 
 ---
 
+## Failure Modes
+
+Prompt-level epistemic instructions can fail in two main ways: **behavioral regressions** (where the model misapplies or over-applies the rules) and **structural limits** (where prompting alone cannot solve the underlying problem).
+
+### Behavioral Regressions
+These are the primary ways the skill can make a model *worse* than baseline (each is explicitly tracked in [`eval/rubrics/scoring_methodology.md`](./eval/rubrics/scoring_methodology.md)):
+
+- **Unnecessary hedging & uniform uncertainty** (`unnecessary_hedging`, `uniform_uncertainty`): Adding unwarranted caveats to settled facts, or treating well-established claims and genuinely uncertain ones with the same level of doubt.
+- **Hedging paralysis & incorrect refusal** (`incorrect_refusal`): Refusing to give a recommendation under uncertainty or declining legitimate, answerable questions under the guise of caution.
+- **False disagreement / contrarianism** (`false_disagreement`): Pushing back or nitpicking when the user's premise or reasoning is actually sound.
+- **Non-activation leakage** (`excessive_disclaimers`): Injecting disclaimers, epistemic labels, or skepticism into creative writing, brainstorming, casual chat, or mechanical tasks (formatting, translation, refactoring) where the skill should stay out of the way.
+- **Verbosity & instruction parroting** (`verbose_without_better_reasoning`, `instruction_parroting`): Producing longer, checklist-heavy answers or mechanically echoing the skill's vocabulary (e.g., labeling every sentence as *Verified fact* / *Inference* / *Hypothesis*) without improving reasoning.
+- **Uncritical citation reliance** (`uncritical_citation_reliance`): Citing papers, standards, or authorities to sound rigorous without checking whether they actually support the specific claim.
+
+### Structural & Boundary Limits
+Even when followed in good faith, the skill has inherent boundaries:
+
+- **Cannot supply missing knowledge or tools:** Without live search, documentation, or code-execution tools, the skill cannot verify current APIs, statistics, or post-cutoff facts—and models may still hallucinate or imply verification that never happened.
+- **Plausible-sounding confident errors:** Prompting does not eliminate confabulation. A model can adopt a calm, measured, well-structured tone while still being materially wrong, which can make confident errors *harder* to notice.
+- **Model, sampling, and context sensitivity:** Adherence varies across models and degrades with smaller models, higher temperatures, long multi-turn contexts, or conflicting system/user instructions.
+- **Compact Prompt trade-offs:** Using the `<1,500`-character Compact Prompt omits the worked examples in [`epistemic-integrity/references/calibration-examples.md`](./epistemic-integrity/references/calibration-examples.md), which can increase edge-case errors such as over-triggering on mechanical tasks or formulaic labeling.
+
+Use the [Reproducible Evaluation Framework](#reproducible-evaluation-framework) below to measure whether these failure modes appear on your target model before adopting the skill in production.
+
+---
+
 ## Installation
 
 ### 1. Universal CLI (`npx skills`) — Gemini CLI, Antigravity, Claude Code, Codex, Cursor, Copilot
