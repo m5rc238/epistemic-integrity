@@ -1,12 +1,14 @@
 # Contributing to Epistemic Integrity
 
-Contributions are welcome—especially new evaluation cases, blinded human evaluations across diverse models, additional provider adapters, and empirical analyses of failure modes or regressions.
+Epistemic Integrity is an experiment in inference-time behavioral steering—not a claim of a solved capability. The skill is a hypothesis, and the evaluation harness is an attempt to falsify it.
+
+Contributions are welcome—especially new evaluation cases, blinded human evaluations across diverse models, additional provider adapters, and empirical analyses of failure modes, null results, or regressions.
 
 ## Guiding Standard
 
 Evaluate changes to `epistemic-integrity/SKILL.md` by the same standard of evidence the skill asks models to follow:
-- Do not claim that a wording tweak improves model behavior without paired Condition A vs. Condition B evidence.
-- Actively look for regressions (over-hedging, verbosity without better reasoning, false disagreement, non-activation leakage) alongside improvements.
+- Do not assume or claim that a wording tweak improves model behavior without paired Condition A vs. Condition B evidence.
+- Actively look for regressions (over-hedging, verbosity without better reasoning, false disagreement, non-activation leakage) alongside improvements. Negative results and documented failure conditions are valuable contributions.
 
 ## Adding Evaluation Cases
 

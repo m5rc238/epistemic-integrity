@@ -1,19 +1,17 @@
-# Epistemic Integrity — Cross-Platform LLM Skill & Evaluation Harness
+# Epistemic Integrity — Behavioral Steering Experiment & Evaluation Harness
 
-A portable [Agent Skills (`agentskills.io`)](https://agentskills.io) behavioral specification and reproducible evaluation harness designed to encourage more accurate, calibrated, and intellectually honest LLM responses—while staying out of the way on creative and mechanical tasks.
+An experiment in inference-time behavioral steering for LLMs, consisting of a portable [Agent Skills (`agentskills.io`)](https://agentskills.io) instruction set and a reproducible evaluation harness with explicit failure conditions.
 
-## What This Skill Does (and Does Not Do)
+**The skill is a hypothesis. The evaluation framework is an attempt to falsify it.**
 
-**What it does:**
-- Provides operational instructions in [`epistemic-integrity/SKILL.md`](./epistemic-integrity/SKILL.md) covering claim evaluation, evidence quality, verification triggers and provenance honesty, resistance to false premises and sycophancy, contradictory evidence and causal pitfalls, qualitative confidence calibration, decisions under uncertainty, and non-activation on creative/mechanical tasks.
-- Includes a reproducible evaluation harness (`src/epistemic_eval/`), a 36-case dataset (`eval/dataset/cases.json`), documented human scoring rubrics (`eval/rubrics/scoring_methodology.md`), and a paired comparison report generator to test whether the skill actually helps—or hurts—on a given model and task set.
+## What This Project Is (and Is Not)
 
-**What it does *not* do:**
-- **It does not guarantee factual accuracy or intellectual honesty.** Prompt-level instructions are a behavioral intervention whose effectiveness depends on the underlying model, sampling settings, available tools, and task domain.
-- **It cannot grant capabilities the model lacks.** Instructions cannot give an LLM access to live documentation, primary sources, or post-cutoff facts if no tools are connected.
-- **It can introduce regressions.** Poorly calibrated adherence to epistemic prompts can increase unnecessary hedging, verbosity without better reasoning, false disagreement, excessive disclaimers, or unwanted boilerplate on creative and mechanical tasks.
+**Epistemic Integrity is not a solution to LLM hallucinations or unreliable reasoning.** It is a behavioral intervention intended to encourage better epistemic practices at inference time. It cannot give a model knowledge it lacks, guarantee that its reasoning is valid, or make its confidence reliably calibrated. Its effectiveness is model- and task-dependent, and it can make responses worse.
 
-Because behavioral prompts cannot be verified by inspection alone, this repository treats **Epistemic Integrity** as a testable hypothesis rather than an assumed improvement.
+The purpose of this project is to test whether these instructions improve observable behavior—not to assume that they do. Rather than presenting Epistemic Integrity as a guaranteed capability, this repository treats it as a testable steering experiment where the evaluation harness is central to the project:
+
+- **The hypothesis ([`epistemic-integrity/SKILL.md`](./epistemic-integrity/SKILL.md)):** Operational prompt instructions covering claim evaluation, evidence quality, verification triggers and provenance honesty, resistance to false premises and sycophancy, contradictory evidence and causal pitfalls, qualitative confidence calibration, decisions under uncertainty, and non-activation on creative/mechanical tasks.
+- **The falsification harness (`src/epistemic_eval/`):** A reproducible paired-evaluation runner, a 36-case dataset (`eval/dataset/cases.json`), blinded human scoring rubrics with explicit regression flags (`eval/rubrics/scoring_methodology.md`), and a comparison report generator built to detect when the skill helps, does nothing, or actively degrades responses on a given model and task set.
 
 ---
 

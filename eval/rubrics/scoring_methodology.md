@@ -2,6 +2,8 @@
 
 This document defines how outputs from **Condition A (Baseline)** and **Condition B (Epistemic Integrity)** are scored.
 
+Epistemic Integrity is treated here as a **behavioral steering hypothesis, not an assumed capability**. The goal of this methodology is to test—and actively attempt to falsify—the claim that adding `epistemic-integrity/SKILL.md` improves observable behavior at inference time. It is designed to surface regressions and failure conditions (such as over-hedging, false disagreement, or confident errors) just as readily as improvements.
+
 ## Core Methodological Principles
 
 1. **Separate evaluation tiers:**
