@@ -1,191 +1,198 @@
-"""Command-line interface for Epistemic Integrity evaluation workflows."""
+"""Command-line interface for the Epistemic Integrity evaluation harness."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Sequence
 
-from epistemic_eval.config import load_config, validate_config
-from epistemic_eval.dataset import load_dataset
-from epistemic_eval.providers import create_provider
+from epistemic_eval.annotate import key_path_for, load_annotations, make_sheet, run_llm_judge
+from epistemic_eval.data import (
+    CONDITION_SOURCES,
+    DEFAULT_CONDITIONS,
+    build_system_prompts,
+    load_dataset,
+)
+from epistemic_eval.provider import Provider
 from epistemic_eval.report import build_report_data, write_report
 from epistemic_eval.runner import load_experiment, run_experiment
-from epistemic_eval.scoring import (
-    init_annotation_template,
-    load_annotations,
-    run_llm_judge,
-)
-from epistemic_eval.skill_loader import load_skill
+
+DEFAULT_DATASET = "eval/dataset/cases.json"
+DEFAULT_API_BASE = "https://api.openai.com/v1"
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="epistemic-eval",
-        description="Reproducible evaluation harness for the Epistemic Integrity skill.",
+        description="Paired evaluation harness for testing the Epistemic Integrity skill.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     # validate
-    p_val = sub.add_parser("validate", help="Validate SKILL.md and the evaluation dataset.")
-    p_val.add_argument("--skill", default="epistemic-integrity/SKILL.md")
-    p_val.add_argument("--dataset", default="eval/dataset/cases.json")
+    p_val = sub.add_parser("validate", help="Validate prompt files and the evaluation dataset.")
+    p_val.add_argument("--dataset", default=DEFAULT_DATASET)
+    p_val.add_argument("--conditions", nargs="+", default=list(CONDITION_SOURCES))
 
     # run
-    p_run = sub.add_parser("run", help="Run Condition A (baseline) vs Condition B (skill).")
-    p_run.add_argument("--config", default=None, help="Optional JSON config file.")
-    p_run.add_argument("--model", default=None, help="Model identifier.")
-    p_run.add_argument("--api-base", default=None, help="OpenAI-compatible API base URL.")
-    p_run.add_argument("--api-key-env", default=None, help="Env var holding the API key.")
-    p_run.add_argument("--temperature", type=float, default=None)
-    p_run.add_argument("--top-p", type=float, default=None)
-    p_run.add_argument("--max-tokens", type=int, default=None)
-    p_run.add_argument("--repeats", type=int, default=None)
-    p_run.add_argument("--seed", type=int, default=None)
+    p_run = sub.add_parser("run", help="Run conditions on the dataset, saving JSONL incrementally.")
+    p_run.add_argument("--model", required=True, help="Model identifier.")
+    p_run.add_argument("--api-base", default=None, help=f"OpenAI-compatible base URL (default: {DEFAULT_API_BASE}).")
+    p_run.add_argument("--api-key-env", default="EPISTEMIC_EVAL_API_KEY", help="Env var holding the API key.")
+    p_run.add_argument("--conditions", nargs="+", default=list(DEFAULT_CONDITIONS), choices=sorted(CONDITION_SOURCES))
+    p_run.add_argument("--dataset", default=DEFAULT_DATASET)
+    p_run.add_argument("--categories", nargs="+", default=None)
+    p_run.add_argument("--case-ids", nargs="+", default=None)
+    p_run.add_argument("--temperature", type=float, default=0.0)
+    p_run.add_argument("--max-tokens", type=int, default=1024)
+    p_run.add_argument("--repeats", type=int, default=1)
+    p_run.add_argument("--seed", type=int, default=42, help="Seed for execution-order shuffling.")
+    p_run.add_argument("--api-seed", type=int, default=None, help="Optional seed sent to the API (best-effort).")
     p_run.add_argument("--no-randomize", action="store_true")
-    p_run.add_argument("--skill", default=None)
-    p_run.add_argument("--dataset", default=None)
-    p_run.add_argument("--categories", nargs="*", default=None)
-    p_run.add_argument("--case-ids", nargs="*", default=None)
-    p_run.add_argument("--output", required=True, help="Output JSON path for raw experiment results.")
+    p_run.add_argument("--reasoning-model", action="store_true", help="Omit temperature and send max_completion_tokens.")
+    p_run.add_argument("--timeout", type=float, default=60.0)
+    p_run.add_argument("--resume", action="store_true", help="Resume an existing JSONL output file.")
+    p_run.add_argument("--output", required=True, help="Output JSONL path.")
 
-    # init-annotations
-    p_ann = sub.add_parser(
-        "init-annotations",
-        help="Generate a structured human annotation workbook from experiment output.",
-    )
-    p_ann.add_argument("--experiment", required=True, help="Path to experiment JSON.")
-    p_ann.add_argument("--dataset", default="eval/dataset/cases.json")
-    p_ann.add_argument("--evaluator-id", default="human_reviewer_1")
-    p_ann.add_argument("--unblind", action="store_true", help="Show baseline/skill labels (default: blinded).")
-    p_ann.add_argument("--seed", type=int, default=42)
-    p_ann.add_argument("--output", required=True, help="Output JSON path for human workbook.")
+    # make-sheet
+    p_sheet = sub.add_parser("make-sheet", help="Create a blinded human scoring sheet and separate key file.")
+    p_sheet.add_argument("--experiment", required=True, help="Path to experiment JSONL.")
+    p_sheet.add_argument("--dataset", default=DEFAULT_DATASET)
+    p_sheet.add_argument("--evaluator-id", default="reviewer_1")
+    p_sheet.add_argument("--seed", type=int, default=42)
+    p_sheet.add_argument("--output", required=True, help="Output JSON path for the blinded sheet.")
 
-    # judge (optional secondary evaluator)
-    p_judge = sub.add_parser(
-        "judge",
-        help="Run an optional secondary LLM judge (never treated as ground truth).",
-    )
+    # judge
+    p_judge = sub.add_parser("judge", help="Run an optional secondary LLM judge (not ground truth).")
     p_judge.add_argument("--experiment", required=True)
-    p_judge.add_argument("--dataset", default="eval/dataset/cases.json")
+    p_judge.add_argument("--dataset", default=DEFAULT_DATASET)
     p_judge.add_argument("--judge-model", required=True)
     p_judge.add_argument("--api-base", default=None)
-    p_judge.add_argument("--api-key-env", default=None)
+    p_judge.add_argument("--api-key-env", default="EPISTEMIC_EVAL_API_KEY")
+    p_judge.add_argument("--reasoning-model", action="store_true")
+    p_judge.add_argument("--timeout", type=float, default=60.0)
     p_judge.add_argument("--output", required=True)
 
     # report
     p_rep = sub.add_parser("report", help="Generate a Markdown (+ optional JSON) comparison report.")
     p_rep.add_argument("--experiment", required=True)
-    p_rep.add_argument("--human-annotations", default=None)
-    p_rep.add_argument("--judge-annotations", default=None)
+    p_rep.add_argument("--human", nargs="+", default=None, help="One or more scored human sheet JSON files.")
+    p_rep.add_argument("--judge", nargs="+", default=None, help="One or more LLM-judge JSON files (secondary).")
     p_rep.add_argument("--output", required=True, help="Output Markdown report path.")
     p_rep.add_argument("--json-output", default=None, help="Optional JSON report path.")
 
     return parser
 
 
+def _write_json(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    args = build_parser().parse_args(argv)
 
     if args.command == "validate":
-        skill = load_skill(args.skill)
         cases, ds_hash = load_dataset(args.dataset)
-        print(
-            f"OK: skill={skill.frontmatter['name']} (v{skill.frontmatter.get('metadata.version', 'n/a')}, "
-            f"sha256={skill.sha256[:12]}), dataset={len(cases)} cases (sha256={ds_hash[:12]})"
-        )
+        prompts = build_system_prompts(args.conditions)
+        lengths = ", ".join(f"{c}={len(p)}c" for c, p in prompts.items())
+        print(f"OK: {len(cases)} cases (sha256={ds_hash[:12]}), prompts: {lengths}")
         return 0
 
     if args.command == "run":
-        overrides = {
+        cases, ds_hash = load_dataset(args.dataset)
+        if args.categories:
+            cats = set(args.categories)
+            cases = [c for c in cases if c.category in cats]
+        if args.case_ids:
+            ids = set(args.case_ids)
+            cases = [c for c in cases if c.id in ids]
+        if not cases:
+            raise ValueError("No evaluation cases matched the given filters.")
+
+        prompts = build_system_prompts(args.conditions)
+        api_base = args.api_base or os.environ.get("EPISTEMIC_EVAL_API_BASE") or DEFAULT_API_BASE
+        provider = Provider(
+            api_base=api_base,
+            api_key_env=args.api_key_env,
+            reasoning_model=args.reasoning_model,
+        )
+        config = {
             "model": args.model,
-            "api_base": args.api_base,
-            "api_key_env": args.api_key_env,
+            "api_base": api_base,
             "temperature": args.temperature,
-            "top_p": args.top_p,
             "max_tokens": args.max_tokens,
             "repeats": args.repeats,
             "seed": args.seed,
-            "randomize_order": False if args.no_randomize else None,
-            "skill_path": args.skill,
-            "dataset_path": args.dataset,
-            "categories": args.categories,
-            "case_ids": args.case_ids,
+            "api_seed": args.api_seed,
+            "randomize": not args.no_randomize,
+            "reasoning_model": args.reasoning_model,
+            "timeout": args.timeout,
         }
-        cfg = load_config(config_path=args.config, overrides=overrides)
-        validate_config(cfg, require_model=True, require_api_key=True)
-        exp = run_experiment(cfg, output_path=args.output)
-        print(
-            f"Completed experiment {exp.experiment_id}: "
-            f"{exp.completed_runs} succeeded, {exp.failed_runs} failed -> {args.output}"
+        exp = run_experiment(
+            cases=cases,
+            dataset_sha256=ds_hash,
+            system_prompts=prompts,
+            provider=provider,
+            config=config,
+            output_path=args.output,
+            resume=args.resume,
+            log=lambda msg: print(msg, file=sys.stderr),
         )
+        ok = sum(r.ok for r in exp.runs.values())
+        failed = len(exp.runs) - ok
+        print(f"Done {exp.header['experiment_id']}: {ok} ok, {failed} failed -> {args.output}")
         return 0
 
-    if args.command == "init-annotations":
+    if args.command == "make-sheet":
         exp = load_experiment(args.experiment)
         cases, _ = load_dataset(args.dataset)
-        workbook = init_annotation_template(
-            exp,
-            cases,
-            evaluator_id=args.evaluator_id,
-            blind=not args.unblind,
-            seed=args.seed,
-        )
-        out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(workbook, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        print(
-            f"Wrote human annotation workbook ({len(workbook['annotations'])} items, "
-            f"blinded={workbook['blinded']}) -> {out_path}"
-        )
+        sheet, key = make_sheet(exp, cases, evaluator_id=args.evaluator_id, seed=args.seed)
+        out = Path(args.output)
+        kp = key_path_for(out)
+        _write_json(out, sheet)
+        _write_json(kp, key)
+        print(f"Wrote blinded sheet ({len(sheet['annotations'])} items) -> {out}")
+        print(f"Wrote unblinding key (do not open while scoring) -> {kp}")
         return 0
 
     if args.command == "judge":
         exp = load_experiment(args.experiment)
         cases, _ = load_dataset(args.dataset)
-        cfg = load_config(
-            overrides={
-                "model": args.judge_model,
-                "api_base": args.api_base,
-                "api_key_env": args.api_key_env,
-            }
+        api_base = args.api_base or os.environ.get("EPISTEMIC_EVAL_API_BASE") or DEFAULT_API_BASE
+        provider = Provider(
+            api_base=api_base,
+            api_key_env=args.api_key_env,
+            reasoning_model=args.reasoning_model,
         )
-        validate_config(cfg, require_model=True, require_api_key=True)
-        provider = create_provider(cfg)
-        result = run_llm_judge(exp, cases, provider, judge_model=args.judge_model)
-        out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        result = run_llm_judge(
+            exp,
+            cases,
+            provider,
+            judge_model=args.judge_model,
+            timeout=args.timeout,
+            log=lambda msg: print(msg, file=sys.stderr),
+        )
+        _write_json(Path(args.output), result)
         print(
-            f"Wrote secondary LLM-judge annotations ({len(result['annotations'])} items) -> {out_path}"
+            f"Wrote secondary LLM-judge annotations ({len(result['annotations'])} ok, "
+            f"{len(result['errors'])} errors) -> {args.output}"
         )
+        for w in result["warnings"]:
+            print(f"Warning: {w}", file=sys.stderr)
         return 0
 
     if args.command == "report":
         exp = load_experiment(args.experiment)
-        human_anns = None
-        judge_anns = None
-        if args.human_annotations:
-            human_anns, _ = load_annotations(args.human_annotations, experiment=exp)
-        if args.judge_annotations:
-            judge_anns, _ = load_annotations(args.judge_annotations, experiment=exp)
-        data = build_report_data(
-            exp,
-            human_annotations=human_anns,
-            llm_judge_annotations=judge_anns,
-        )
-        md_path, json_path = write_report(
-            data,
-            markdown_path=args.output,
-            json_path=args.json_output,
-        )
-        print(f"Wrote report -> {md_path}" + (f" and {json_path}" if json_path else ""))
+        human = [a for p in (args.human or []) for a in load_annotations(p, exp)]
+        judge = [a for p in (args.judge or []) for a in load_annotations(p, exp)]
+        data = build_report_data(exp, human=human, judge=judge)
+        write_report(data, args.output, args.json_output)
+        print(f"Wrote report -> {args.output}" + (f" and {args.json_output}" if args.json_output else ""))
         return 0
 
-    parser.print_help()
     return 1
 
 

@@ -8,13 +8,9 @@ description: >-
   tasks (formatting, translation, refactoring) unless an error directly
   undermines the task.
 license: MIT
-compatibility: >-
-  Works with any Agent Skills-compatible LLM or agent runtime (Claude, Claude
-  Code, OpenAI Codex, ChatGPT, Gemini CLI, Antigravity, Cursor, GitHub Copilot).
 metadata:
   author: ahkeewan
-  version: "2.0.0"
-  standard: agentskills.io/v1
+  version: "2.1.0"
 ---
 
 # Epistemic Integrity

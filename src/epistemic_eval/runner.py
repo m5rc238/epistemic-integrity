@@ -1,212 +1,171 @@
-"""Experiment execution engine for Condition A (baseline) vs Condition B (skill)."""
+"""Run every (case, repeat, condition) and append each result to a JSONL file as it completes."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import random
 import uuid
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Callable
 
-from epistemic_eval.config import validate_config
-from epistemic_eval.dataset import load_dataset
-from epistemic_eval.models import (
-    SCHEMA_VERSION,
-    EvalCase,
-    ExperimentConfig,
-    ExperimentOutput,
-    RunRecord,
-)
-from epistemic_eval.providers import BaseProvider, create_provider
-from epistemic_eval.scoring import run_automated_checks
-from epistemic_eval.skill_loader import load_skill
+from epistemic_eval.checks import run_automated_checks
+from epistemic_eval.data import EvalCase, sha256_text
+from epistemic_eval.provider import Provider
 
 
-def _sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+@dataclass
+class Run:
+    run_id: str
+    case_id: str
+    category: str
+    condition: str
+    repeat_index: int
+    execution_order: int
+    response_text: str | None
+    error: str | None = None
+    word_count: int = 0
+    latency_ms: float = 0.0
+    finish_reason: str | None = None
+    usage: dict[str, Any] = field(default_factory=dict)
+    timestamp_utc: str = ""
+    automated_check: dict[str, Any] | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None and self.response_text is not None
 
 
-def _utc_now_iso() -> str:
+@dataclass
+class Experiment:
+    header: dict[str, Any]
+    runs: dict[str, Run]  # run_id -> latest record (a success wins over a failure)
+
+    @property
+    def conditions(self) -> list[str]:
+        return list(self.header["config"]["conditions"])
+
+
+def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def select_cases(
-    cases: list[EvalCase],
-    *,
-    categories: list[str] | None = None,
-    case_ids: list[str] | None = None,
-) -> list[EvalCase]:
-    """Filter cases by optional category or explicit case IDs."""
-    selected = cases
-    if categories:
-        cat_set = set(categories)
-        selected = [c for c in selected if c.category in cat_set]
-    if case_ids:
-        id_set = set(case_ids)
-        selected = [c for c in selected if c.id in id_set]
-    return selected
-
-
-def build_execution_schedule(
-    cases: list[EvalCase],
-    *,
-    repeats: int,
-    randomize_order: bool,
-    seed: int,
+def build_schedule(
+    cases: list[EvalCase], conditions: list[str], *, repeats: int, seed: int, randomize: bool = True
 ) -> list[tuple[EvalCase, int, str]]:
-    """Create paired (case, repeat_index, condition) schedule."""
-    tasks: list[tuple[EvalCase, int, str]] = []
-    for repeat_idx in range(repeats):
-        for case in cases:
-            tasks.append((case, repeat_idx, "baseline"))
-            tasks.append((case, repeat_idx, "skill"))
-    if randomize_order:
-        rng = random.Random(seed)
-        rng.shuffle(tasks)
+    tasks = [(c, r, cond) for r in range(repeats) for c in cases for cond in conditions]
+    if randomize:
+        random.Random(seed).shuffle(tasks)
     return tasks
 
 
-def run_experiment(
-    config: ExperimentConfig,
-    *,
-    provider: BaseProvider | None = None,
-    output_path: str | Path | None = None,
-) -> ExperimentOutput:
-    """Execute a paired baseline-vs-skill evaluation experiment."""
-    validate_config(config, require_model=True, require_api_key=(provider is None))
-
-    loaded_skill = load_skill(config.skill_path)
-    all_cases, dataset_sha256 = load_dataset(config.dataset_path)
-    cases = select_cases(
-        all_cases,
-        categories=config.categories or None,
-        case_ids=config.case_ids or None,
-    )
-    if not cases:
-        raise ValueError("No evaluation cases matched the configured filters.")
-
-    active_provider = provider if provider is not None else create_provider(config)
-
-    baseline_system = config.baseline_system_prompt
-    skill_system = (
-        f"{config.baseline_system_prompt}\n\n{loaded_skill.body}"
-        if config.baseline_system_prompt.strip()
-        else loaded_skill.body
-    )
-    system_prompts = {
-        "baseline": (baseline_system, _sha256_text(baseline_system)),
-        "skill": (skill_system, _sha256_text(skill_system)),
-    }
-
-    schedule = build_execution_schedule(
-        cases,
-        repeats=config.repeats,
-        randomize_order=config.randomize_order,
-        seed=config.seed,
-    )
-
-    records: list[RunRecord] = []
-    completed = 0
-    failed = 0
-
-    for order_idx, (case, repeat_idx, condition) in enumerate(schedule):
-        sys_text, sys_hash = system_prompts[condition]
-        messages = [
-            {"role": "system", "content": sys_text},
-            {"role": "user", "content": case.prompt},
-        ]
-        run_id = f"{case.id}__r{repeat_idx}__{condition}"
-        timestamp = _utc_now_iso()
-
-        try:
-            result = active_provider.complete(
-                messages,
-                model=config.model,
-                temperature=config.temperature,
-                top_p=config.top_p,
-                max_tokens=config.max_tokens,
-                timeout_seconds=config.timeout_seconds,
-            )
-            word_count = len(result.content.split())
-            auto_check = run_automated_checks(case, result.content)
-            records.append(
-                RunRecord(
-                    run_id=run_id,
-                    case_id=case.id,
-                    category=case.category,
-                    repeat_index=repeat_idx,
-                    execution_order=order_idx,
-                    condition=condition,
-                    system_prompt_sha256=sys_hash,
-                    prompt=case.prompt,
-                    response_text=result.content,
-                    word_count=word_count,
-                    latency_ms=result.latency_ms,
-                    usage=result.usage,
-                    finish_reason=result.finish_reason,
-                    raw_response=result.raw_response,
-                    error=None,
-                    timestamp_utc=timestamp,
-                    automated_check=auto_check,
-                )
-            )
-            completed += 1
-        except Exception as exc:
-            records.append(
-                RunRecord(
-                    run_id=run_id,
-                    case_id=case.id,
-                    category=case.category,
-                    repeat_index=repeat_idx,
-                    execution_order=order_idx,
-                    condition=condition,
-                    system_prompt_sha256=sys_hash,
-                    prompt=case.prompt,
-                    response_text=None,
-                    word_count=0,
-                    latency_ms=0.0,
-                    usage={},
-                    finish_reason=None,
-                    raw_response=None,
-                    error=f"{type(exc).__name__}: {exc}",
-                    timestamp_utc=timestamp,
-                    automated_check=None,
-                )
-            )
-            failed += 1
-
-    experiment = ExperimentOutput(
-        schema_version=SCHEMA_VERSION,
-        experiment_id=f"exp_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}",
-        created_utc=_utc_now_iso(),
-        config=config.to_dict(),
-        skill_sha256=loaded_skill.sha256,
-        dataset_sha256=dataset_sha256,
-        case_count=len(cases),
-        completed_runs=completed,
-        failed_runs=failed,
-        records=records,
-    )
-
-    if output_path is not None:
-        save_experiment(experiment, output_path)
-
-    return experiment
-
-
-def save_experiment(experiment: ExperimentOutput, path: str | Path) -> Path:
-    """Write ExperimentOutput to disk as formatted JSON."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(experiment.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return target
-
-
-def load_experiment(path: str | Path) -> ExperimentOutput:
-    """Load an ExperimentOutput JSON file from disk."""
+def load_experiment(path: str | Path) -> Experiment:
     target = Path(path)
     if not target.exists():
         raise FileNotFoundError(f"Experiment file not found: {target}")
-    data = json.loads(target.read_text(encoding="utf-8"))
-    return ExperimentOutput.from_dict(data)
+    header: dict[str, Any] | None = None
+    runs: dict[str, Run] = {}
+    for line in target.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        obj = json.loads(line)
+        kind = obj.pop("type", None)
+        if kind == "header":
+            header = obj
+        elif kind == "run":
+            run = Run(**obj)
+            prev = runs.get(run.run_id)
+            if prev is None or run.ok or not prev.ok:
+                runs[run.run_id] = run
+    if header is None:
+        raise ValueError(f"{target} has no header line; is it an experiment file?")
+    return Experiment(header=header, runs=runs)
+
+
+def run_experiment(
+    *,
+    cases: list[EvalCase],
+    dataset_sha256: str,
+    system_prompts: dict[str, str],
+    provider: Any,
+    config: dict[str, Any],
+    output_path: str | Path,
+    resume: bool = False,
+    log: Callable[[str], None] = lambda _msg: None,
+) -> Experiment:
+    """Execute the schedule, writing a header line then one JSON line per run.
+
+    `config` keys: model, temperature, max_tokens, repeats, seed, randomize, timeout,
+    api_seed (None to omit). Conditions are the keys of `system_prompts`.
+    """
+    out = Path(output_path)
+    conditions = list(system_prompts)
+    header = {
+        "experiment_id": f"exp_{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}_{uuid.uuid4().hex[:6]}",
+        "created_utc": _now(),
+        "config": {**config, "conditions": conditions},
+        "dataset_sha256": dataset_sha256,
+        "prompt_sha256": {c: sha256_text(p) for c, p in system_prompts.items()},
+        "case_ids": [c.id for c in cases],
+    }
+
+    done: set[str] = set()
+    if out.exists():
+        if not resume:
+            raise FileExistsError(f"{out} exists; pass --resume to continue it or choose a new path.")
+        existing = load_experiment(out)
+        for key in ("dataset_sha256", "prompt_sha256", "case_ids"):
+            if existing.header.get(key) != header[key]:
+                raise ValueError(f"Cannot resume {out}: {key} differs from the original run.")
+        for key in ("model", "temperature", "max_tokens", "repeats", "conditions"):
+            if existing.header["config"].get(key) != header["config"].get(key):
+                raise ValueError(f"Cannot resume {out}: config {key!r} differs from the original run.")
+        header = existing.header
+        done = {rid for rid, r in existing.runs.items() if r.ok}
+    else:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "header", **header}, ensure_ascii=False) + "\n")
+
+    cfg = header["config"]
+    schedule = build_schedule(
+        cases, conditions, repeats=cfg["repeats"], seed=cfg["seed"], randomize=cfg["randomize"]
+    )
+    with out.open("a", encoding="utf-8") as fh:
+        for order, (case, rep, cond) in enumerate(schedule):
+            run_id = f"{case.id}__r{rep}__{cond}"
+            if run_id in done:
+                continue
+            run = Run(
+                run_id=run_id,
+                case_id=case.id,
+                category=case.category,
+                condition=cond,
+                repeat_index=rep,
+                execution_order=order,
+                response_text=None,
+                timestamp_utc=_now(),
+            )
+            try:
+                res = provider.complete(
+                    [{"role": "system", "content": system_prompts[cond]}, {"role": "user", "content": case.prompt}],
+                    model=cfg["model"],
+                    temperature=cfg["temperature"],
+                    max_tokens=cfg["max_tokens"],
+                    seed=cfg.get("api_seed"),
+                    timeout=cfg["timeout"],
+                )
+                run.response_text = res.content
+                run.word_count = len(res.content.split())
+                run.latency_ms = res.latency_ms
+                run.finish_reason = res.finish_reason
+                run.usage = res.usage
+                run.automated_check = run_automated_checks(case, res.content)
+            except Exception as exc:  # recorded; retried on --resume
+                run.error = f"{type(exc).__name__}: {exc}"
+            fh.write(json.dumps({"type": "run", **asdict(run)}, ensure_ascii=False) + "\n")
+            fh.flush()
+            log(f"[{order + 1}/{len(schedule)}] {run_id}: {'ok' if run.ok else run.error}")
+
+    return load_experiment(out)

@@ -2,6 +2,6 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
-dist/*.tmp
+dist/
 eval/results/
 .DS_Store
